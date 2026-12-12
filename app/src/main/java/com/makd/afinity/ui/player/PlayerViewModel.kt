@@ -91,6 +91,7 @@ import com.makd.afinity.data.repository.admin.ServerAdminRepository
 import com.makd.afinity.data.repository.download.JellyfinDownloadRepository
 import com.makd.afinity.data.repository.media.MediaRepository
 import com.makd.afinity.data.repository.metadata.ItemRatingsLoader
+import com.makd.afinity.data.repository.playback.PlaybackCompletion
 import com.makd.afinity.data.repository.playback.PlaybackRepository
 import com.makd.afinity.data.repository.playback.TranscodingUrl
 import com.makd.afinity.data.repository.segments.SegmentsRepository
@@ -722,10 +723,11 @@ constructor(
         val item = currentItem ?: return
         if (_uiState.value.isPlayingIntro) return
         val sessionId = currentSessionId ?: return
+        val positionMs = localPositionMs()
         try {
-            val positionTicks = player.currentPosition * 10000
+            val positionTicks = positionMs * 10000
             val isPaused = !player.isPlaying
-            playbackStateManager.updatePlaybackPosition(player.currentPosition)
+            playbackStateManager.updatePlaybackPosition(positionMs)
             val sourceId =
                 _uiState.value.currentMediaSourceId ?: item.sources.firstOrNull()?.id ?: ""
             val jfAudioIndex = _uiState.value.audioStreamIndex
@@ -749,7 +751,7 @@ constructor(
                 mediaSourceId = livePlaybackInfo?.mediaSourceId ?: sourceId.ifEmpty { null },
             )
             Timber.d(
-                "Reported progress: ${player.currentPosition}ms, paused: $isPaused, audio: $jfAudioIndex, sub: $jfSubIndex",
+                "Reported progress: ${positionMs}ms, paused: $isPaused, audio: $jfAudioIndex, sub: $jfSubIndex",
             )
         } catch (e: CancellationException) {
             throw e
@@ -1067,6 +1069,10 @@ constructor(
             showPlaybackError(context.getString(R.string.error_unexpected))
             return
         }
+        showStreamFailure(isLive)
+    }
+
+    private fun showStreamFailure(isLive: Boolean) {
         val isLocal =
             _uiState.value.currentItem
                 ?.sources
@@ -1258,15 +1264,31 @@ constructor(
         if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
             progressReportingJob?.cancel()
             progressReportingJob = null
-            reportCurrentItemStopped(isEnded = true)
-            playlistManager.markCurrentItemAsPlayed()
-            advanceAfterItemEnd()
+            if (endedShortOfDuration()) {
+                Timber.w(
+                    "Item reported ended at ${player.currentPosition}ms of ${player.duration}ms, treating as a stream failure",
+                )
+                retryResumesCurrentItem = true
+                showStreamFailure(isLive = false)
+            } else {
+                reportCurrentItemStopped(isEnded = true)
+                playlistManager.markCurrentItemAsPlayed()
+                advanceAfterItemEnd()
+            }
         } else if (!playWhenReady) {
             onLocalPlaybackPaused()
         } else if (progressReportingEnabled) {
             startProgressLoop()
         }
         updatePlayerState()
+    }
+
+    private fun endedShortOfDuration(): Boolean {
+        if (_uiState.value.isLiveChannel || _uiState.value.isPlayingIntro) return false
+        val duration = player.duration
+        if (duration == C.TIME_UNSET || duration <= 0L) return false
+        val position = player.currentPosition.coerceAtLeast(0L)
+        return duration - position > PlaybackCompletion.END_OF_MEDIA_TOLERANCE_MS
     }
 
     private suspend fun awaitQueue(needed: Boolean) {
@@ -1309,9 +1331,18 @@ constructor(
     private var lastKnownDuration = 0L
     private var mpvStreamActiveTime = 0L
     private var mpvLiveAutoHideTriggered = false
+    private var lastValidPositionMs = 0L
+
+    private fun localPositionMs(): Long {
+        val position = player.currentPosition
+        if (position >= 0L) lastValidPositionMs = position
+        return lastValidPositionMs
+    }
 
     private fun updatePlayerState() {
-        val position = player.currentPosition.coerceAtLeast(0)
+        val rawPosition = player.currentPosition
+        if (rawPosition >= 0L) lastValidPositionMs = rawPosition
+        val position = rawPosition.coerceAtLeast(0)
         val duration = player.duration.coerceAtLeast(0)
         val isPlaying = player.isPlaying
         val playbackState = player.playbackState
@@ -2291,7 +2322,7 @@ constructor(
         val state = _uiState.value
         val item = currentItem ?: return
         val sourceId = state.currentMediaSourceId ?: return
-        val resumePosition = player.currentPosition.coerceAtLeast(0L)
+        val resumePosition = localPositionMs()
         updateUiState { it.copy(isLoading = true) }
         reportCurrentItemStopped(isEnded = false)
         loadMedia(
@@ -2667,6 +2698,7 @@ constructor(
         stopAudiobookshelfIfPlaying()
         lastLoadAttempt =
             LoadAttempt(item, mediaSourceId, audioStreamIndex, subtitleStreamIndex, startPositionMs)
+        lastValidPositionMs = startPositionMs.coerceAtLeast(0L)
         lastLiveAttempt = null
         retryResumesCurrentItem = false
         clearPlaybackError()
@@ -3147,6 +3179,7 @@ constructor(
         lastLiveAttempt =
             PlayerEvent.LoadLiveChannel(channelId, channelName, streamUrl, playbackInfo)
         lastLoadAttempt = null
+        lastValidPositionMs = 0L
         retryResumesCurrentItem = false
         clearPlaybackError()
         if (_uiState.value.playbackSpeed != 1f) {
@@ -4425,11 +4458,20 @@ constructor(
 
     fun onPause() {
         if (!_uiState.value.isCasting) {
-            playStatus = player.isPlaying
+            playStatus = player.isPlaying || isPausedForFocusLoss()
             player.pause()
         }
         onLongPressEnd()
     }
+
+    private fun isPausedForFocusLoss(): Boolean =
+        when (val current = player) {
+            is MPVPlayer -> current.isPausedForFocusLoss
+            else ->
+                current.playWhenReady &&
+                    current.playbackSuppressionReason ==
+                        Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
+        }
 
     fun stopPlayback() {
         if (hasStoppedPlayback) return
@@ -4502,7 +4544,7 @@ constructor(
         return if (_uiState.value.isCasting && castState.currentItemId != null) {
             castState.currentPosition
         } else {
-            player.currentPosition
+            localPositionMs()
         }
     }
 

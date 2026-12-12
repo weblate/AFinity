@@ -36,6 +36,7 @@ import androidx.media3.common.util.ListenerSet
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.Util
 import com.makd.afinity.BuildConfig
+import com.makd.afinity.data.repository.playback.PlaybackCompletion
 import dev.jdtech.mpv.MPVLib
 import java.io.File
 import java.io.FileOutputStream
@@ -76,6 +77,10 @@ class MPVPlayer(
     val mpv: MPVLib
     private val audioManager: AudioManager by lazy { context.getSystemService()!! }
     private var audioFocusCallback: () -> Unit = {}
+    private var resumeOnFocusGain = false
+    val isPausedForFocusLoss: Boolean
+        get() = resumeOnFocusGain
+
     private lateinit var audioFocusRequest: AudioFocusRequestCompat
     private val handler = Handler(context.mainLooper)
     private val subtitleExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
@@ -481,6 +486,16 @@ class MPVPlayer(
 
                 "eof-reached" -> {
                     if (value && isPlayerReady) {
+                        if (endedShortOfDuration()) {
+                            Timber.w(
+                                "MPV reached end of stream at ${currentPositionMs}ms of ${currentDurationMs}ms",
+                            )
+                            reportPlayerError(
+                                "MPV stream ended before the end of the media",
+                                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                            )
+                            return@post
+                        }
                         if (currentMediaItemIndex < (internalMediaItems.size - 1)) {
                             if (pauseAtEndOfMediaItems) {
                                 setPlayerStateAndNotifyIfChanged(
@@ -700,6 +715,12 @@ class MPVPlayer(
             MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED -> ERROR_CODE_AUDIO_OUTPUT_FAILED
             else -> null
         }
+
+    private fun endedShortOfDuration(): Boolean {
+        val duration = currentDurationMs ?: return false
+        val position = currentPositionMs ?: return false
+        return duration > 0 && duration - position > PlaybackCompletion.END_OF_MEDIA_TOLERANCE_MS
+    }
 
     private fun reportPlayerError(message: String, errorCode: Int) {
         val error = PlaybackException(message, null, errorCode)
@@ -940,6 +961,7 @@ class MPVPlayer(
     override fun getPlayerError(): PlaybackException? = playerError
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
+        resumeOnFocusGain = false
         if (currentPlayWhenReady != playWhenReady) {
             setPlayerStateAndNotifyIfChanged(
                 playWhenReady = playWhenReady,
@@ -1285,15 +1307,14 @@ class MPVPlayer(
 
     override fun onAudioFocusChange(focusChange: Int) {
         when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                audioFocusCallback = {
-                    if (getPlayWhenReady()) {
-                        playWhenReady = true
-                    }
-                    audioFocusCallback = {}
-                }
+            AudioManager.AUDIOFOCUS_LOSS -> {
                 playWhenReady = false
+            }
+
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                val resume = resumeOnFocusGain || getPlayWhenReady()
+                playWhenReady = false
+                resumeOnFocusGain = resume
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
@@ -1306,6 +1327,10 @@ class MPVPlayer(
 
             AudioManager.AUDIOFOCUS_GAIN -> {
                 audioFocusCallback()
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    playWhenReady = true
+                }
             }
         }
     }

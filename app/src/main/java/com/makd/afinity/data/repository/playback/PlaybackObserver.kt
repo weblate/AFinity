@@ -2,6 +2,8 @@ package com.makd.afinity.data.repository.playback
 
 object PlaybackCompletion {
 
+    const val END_OF_MEDIA_TOLERANCE_MS = 10_000L
+
     private const val TICKS_PER_SECOND = 10_000_000L
     private const val MIN_RESUME_PCT = 5.0
     private const val MAX_RESUME_PCT = 90.0
