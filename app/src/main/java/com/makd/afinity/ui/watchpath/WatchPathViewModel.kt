@@ -162,9 +162,7 @@ constructor(
         val next = _uiState.value.copy(routeId = routeId).derived()
         _uiState.value = next.copy(selectedEntry = next.initialEntry())
         loadCast()
-        current.pack?.let { pack ->
-            viewModelScope.launch { watchPathRepository.saveRoute(pack, routeId) }
-        }
+        viewModelScope.launch { watchPathRepository.saveRoute(current.pack, routeId) }
     }
 
     fun select(entryIndex: Int) {
@@ -231,7 +229,7 @@ constructor(
     }
 
     private fun loadCast() {
-        val state = uiState.value
+        val state = _uiState.value
         val wanted =
             state.stops
                 .filter { it.node.introduces.isNotEmpty() }

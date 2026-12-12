@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,13 +39,18 @@ import com.makd.afinity.data.models.extensions.backdropImageUrl
 import com.makd.afinity.data.models.extensions.primaryBlurHash
 import com.makd.afinity.data.models.extensions.primaryImageUrl
 import com.makd.afinity.data.models.media.AfinityItem
+import com.makd.afinity.data.models.media.AfinityMovie
+import com.makd.afinity.data.models.media.AfinityShow
 import com.makd.afinity.data.models.watchpath.WatchPathNode
 import com.makd.afinity.data.models.watchpath.WatchPathNodeType
 import com.makd.afinity.data.models.watchpath.WatchPathStatus
 import com.makd.afinity.data.repository.watchpath.WatchPathStop
 import com.makd.afinity.ui.components.AsyncImage
+import com.makd.afinity.ui.components.formatRuntimeTicks
 import com.makd.afinity.ui.components.formatTimeLeftTicks
 import com.makd.afinity.ui.theme.CardDimensions
+
+private val TOP_SCRIM_HEIGHT = 120.dp
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -55,6 +61,7 @@ internal fun WatchPathHero(
     onPlay: (Int) -> Unit,
     onItemClick: (AfinityItem) -> Unit,
     onRequestClick: (WatchPathNode) -> Unit,
+    modifier: Modifier = Modifier,
     extraButtons: @Composable () -> Unit = {},
     sidePanel: (@Composable () -> Unit)? = null,
 ) {
@@ -75,7 +82,7 @@ internal fun WatchPathHero(
         else backdropItem?.images?.primaryBlurHash
     val background = MaterialTheme.colorScheme.background
 
-    Box(modifier = Modifier.fillMaxWidth().height(if (wide) 470.dp else 340.dp)) {
+    Box(modifier = modifier.fillMaxWidth()) {
         if (imageUrl != null) {
             AsyncImage(
                 imageUrl = imageUrl,
@@ -100,6 +107,19 @@ internal fun WatchPathHero(
                         ),
                     ),
         )
+        if (!wide) {
+            Box(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .height(TOP_SCRIM_HEIGHT)
+                        .background(
+                            Brush.verticalGradient(
+                                0f to background.copy(alpha = 0.7f),
+                                1f to Color.Transparent,
+                            ),
+                        ),
+            )
+        }
         if (wide) {
             Box(
                 modifier =
@@ -125,17 +145,15 @@ internal fun WatchPathHero(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (stop != null && stopIndex != null) {
+                if (stop != null) {
                     StopHeroText(state = state, stop = stop, stopIndex = stopIndex)
                     val item = stop.item
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    val actions: @Composable RowScope.(Modifier) -> Unit = { buttonModifier ->
                         if (item != null) {
                             Button(
                                 onClick = { onPlay(stopIndex) },
                                 enabled = !state.isStartingPlayback,
+                                modifier = buttonModifier,
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_player_play_filled),
@@ -151,15 +169,36 @@ internal fun WatchPathHero(
                                     ),
                                 )
                             }
-                            FilledTonalButton(onClick = { onItemClick(item) }) {
+                            FilledTonalButton(
+                                onClick = { onItemClick(item) },
+                                modifier = buttonModifier,
+                            ) {
                                 Text(stringResource(R.string.watch_path_details))
                             }
                         } else if (seerrAvailable) {
-                            Button(onClick = { onRequestClick(stop.node) }) {
+                            Button(
+                                onClick = { onRequestClick(stop.node) },
+                                modifier = buttonModifier,
+                            ) {
                                 Text(stringResource(R.string.watch_path_request))
                             }
                         }
-                        extraButtons()
+                    }
+                    if (wide) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            actions(Modifier)
+                            extraButtons()
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            actions(Modifier.weight(1f))
+                        }
                     }
                 } else if (phase != null) {
                     Text(
@@ -225,27 +264,68 @@ private fun StopHeroText(state: WatchPathUiState, stop: WatchPathStop, stopIndex
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
-    Text(
-        text = listOf(stop.node.year.toString(), watchPathStatusText(stop)).joinToString(" · "),
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
     val item = stop.item
     val fraction =
         when {
+            stop.status != WatchPathStatus.IN_PROGRESS -> null
             stop.node.type == WatchPathNodeType.TV && stop.progress.ownedEpisodes > 0 ->
                 stop.progress.watchedEpisodes.toFloat() / stop.progress.ownedEpisodes
-            stop.status == WatchPathStatus.IN_PROGRESS && item != null && item.runtimeTicks > 0 ->
+            item != null && item.runtimeTicks > 0 ->
                 item.playbackPositionTicks.toFloat() / item.runtimeTicks
             else -> null
         }
-    if (fraction != null && stop.status == WatchPathStatus.IN_PROGRESS) {
-        LinearProgressIndicator(
-            progress = { fraction.coerceIn(0f, 1f) },
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            drawStopIndicator = {},
+    val facts =
+        listOfNotNull(
+                stop.node.year.toString(),
+                item
+                    ?.takeIf { stop.node.type == WatchPathNodeType.MOVIE && it.runtimeTicks > 0 }
+                    ?.let { formatRuntimeTicks(it.runtimeTicks) },
+                when (item) {
+                    is AfinityMovie -> item.officialRating
+                    is AfinityShow -> item.officialRating
+                    else -> null
+                }?.takeIf { it.isNotBlank() },
+            )
+            .joinToString(" · ")
+    val status = watchPathStatusText(stop)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (fraction == null) "$facts · $status" else facts,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
+        if (fraction != null) {
+            LinearProgressIndicator(
+                progress = { fraction.coerceIn(0f, 1f) },
+                modifier = Modifier.width(48.dp),
+                drawStopIndicator = {},
+            )
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
     }
+    item
+        ?.overview
+        ?.takeIf { it.isNotBlank() }
+        ?.let { overview ->
+            Text(
+                text = overview,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 }
 
 @Composable

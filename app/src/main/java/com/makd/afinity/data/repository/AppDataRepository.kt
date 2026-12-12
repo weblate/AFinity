@@ -580,19 +580,22 @@ constructor(
     private fun applyBookShelves(
         books: List<CachedBookShelf>?,
         audiobooks: List<CachedBookShelf>?,
+        cached: Boolean = false,
     ) {
         val baseUrl = mediaRepository.getBaseUrl()
         if (books != null) {
-            _latestBookSections.value = books.mapNotNull { shelf ->
+            val sections = books.mapNotNull { shelf ->
                 shelf.items
                     .filter { it.type == BaseItemKind.BOOK }
                     .map { it.toAfinityBook(baseUrl) }
                     .takeIf { it.isNotEmpty() }
                     ?.let { shelf.library() to it }
             }
+            if (cached) itemStore.putCached(sections.flatMap { it.second })
+            _latestBookSections.value = sections
         }
         if (audiobooks != null) {
-            _latestAudiobookSections.value = audiobooks.mapNotNull { shelf ->
+            val sections = audiobooks.mapNotNull { shelf ->
                 shelf.items
                     .filter { it.type == BaseItemKind.AUDIO_BOOK }
                     .map { it.toAfinityAudiobook(baseUrl) }
@@ -601,6 +604,8 @@ constructor(
                     .takeIf { it.isNotEmpty() }
                     ?.let { shelf.library() to it }
             }
+            if (cached) itemStore.putCached(sections.flatMap { it.second })
+            _latestAudiobookSections.value = sections
         }
     }
 
@@ -648,7 +653,7 @@ constructor(
         val audiobooks =
             if (HomeRow.LATEST_AUDIOBOOKS in hidden) null
             else decode(homeCacheRepository.getRaw("latest_audiobooks_$cacheKey"))
-        applyBookShelves(books, audiobooks)
+        applyBookShelves(books, audiobooks, cached = true)
     }
 
     private suspend fun loadVideoShelves(
@@ -704,10 +709,11 @@ constructor(
     private fun applyVideoShelves(
         home: List<CachedBookShelf>?,
         music: List<CachedBookShelf>?,
+        cached: Boolean = false,
     ) {
         val baseUrl = mediaRepository.getBaseUrl()
         if (home != null) {
-            _latestHomeVideoSections.value = home.mapNotNull { shelf ->
+            val sections = home.mapNotNull { shelf ->
                 shelf.items
                     .mapNotNull { it.toAfinityItem(baseUrl) }
                     .filter {
@@ -719,15 +725,19 @@ constructor(
                     .takeIf { it.isNotEmpty() }
                     ?.let { shelf.library(CollectionType.HomeVideos) to it }
             }
+            if (cached) itemStore.putCached(sections.flatMap { it.second })
+            _latestHomeVideoSections.value = sections
         }
         if (music != null) {
-            _latestMusicVideoSections.value = music.mapNotNull { shelf ->
+            val sections = music.mapNotNull { shelf ->
                 shelf.items
                     .filter { it.type == BaseItemKind.MUSIC_VIDEO }
                     .map { it.toAfinityMusicVideo(baseUrl) }
                     .takeIf { it.isNotEmpty() }
                     ?.let { shelf.library(CollectionType.MusicVideos) to it }
             }
+            if (cached) itemStore.putCached(sections.flatMap { it.second })
+            _latestMusicVideoSections.value = sections
         }
     }
 
@@ -775,7 +785,7 @@ constructor(
         val music =
             if (HomeRow.LATEST_MUSIC_VIDEOS in hidden) null
             else decode(homeCacheRepository.getRaw("latest_music_videos_$cacheKey"))
-        applyVideoShelves(home, music)
+        applyVideoShelves(home, music, cached = true)
     }
 
     private suspend fun refreshContinueBookRows() {
@@ -903,7 +913,18 @@ constructor(
                 scope.launch {
                     try {
                         val fresh = loadHeroCarousel()
-                        if (cachedHero.isNullOrEmpty()) _heroCarouselItems.value = fresh
+                        when {
+                            cachedHero.isNullOrEmpty() -> _heroCarouselItems.value = fresh
+                            _heroCarouselItems.value !== cachedHero -> Unit
+                            _heroSettings.value.mode != HeroContentMode.RANDOM ->
+                                if (fresh.isNotEmpty()) _heroCarouselItems.value = fresh
+                            else -> {
+                                val refreshed = refreshedHero(cachedHero)
+                                if (_heroCarouselItems.value === cachedHero) {
+                                    _heroCarouselItems.value = refreshed
+                                }
+                            }
+                        }
                         homeCacheRepository.putItems(heroCacheKey(cacheKey), fresh)
                     } catch (e: CancellationException) {
                         throw e
@@ -1313,6 +1334,15 @@ constructor(
     }
 
     private fun heroCacheKey(cacheKey: String) = "hero_carousel_$cacheKey"
+
+    private suspend fun refreshedHero(cached: List<AfinityItem>): List<AfinityItem> {
+        val byId =
+            mediaRepository
+                .getItemsByIds(cached.map { it.id }, FieldSets.HERO_CAROUSEL)
+                .associateBy { it.id }
+        if (byId.isEmpty()) return cached
+        return cached.map { byId[it.id] ?: it }
+    }
 
     fun reloadHeroCarousel() {
         val session = sessionManager.currentSession.value

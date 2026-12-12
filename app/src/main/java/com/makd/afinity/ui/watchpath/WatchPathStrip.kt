@@ -66,7 +66,7 @@ import com.makd.afinity.ui.components.PlayedBadge
 
 internal data class StripMetrics(val posterWidth: Dp, val posterHeight: Dp, val slotWidth: Dp)
 
-internal val PhoneStrip = StripMetrics(96.dp, 144.dp, 108.dp)
+internal val PhoneStrip = StripMetrics(100.dp, 150.dp, 112.dp)
 internal val WideStrip = StripMetrics(112.dp, 168.dp, 126.dp)
 
 private const val SELECTED_SCALE = 1.14f

@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo
 import android.hardware.display.DisplayManager
 import android.media.MediaCodecList
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import androidx.compose.ui.graphics.ImageBitmap
@@ -274,6 +275,7 @@ constructor(
     private var currentMediaSegments: List<AfinitySegment> = emptyList()
     private var segmentCheckingJob: Job? = null
     private var segmentMonitorWarm = false
+    private var segmentMonitorColdUntilMs = 0L
     private var skipButtonHideJob: Job? = null
     private var undoSkipHideJob: Job? = null
     private var lastShownSegmentKey: String? = null
@@ -333,6 +335,8 @@ constructor(
     private val SKIP_BUTTON_TIMEOUT_MS = 8000L
     private val SKIP_BUTTON_MIN_DURATION_MS = 3000L
     private val AUTO_SKIP_MIN_DURATION_MS = 1000L
+    private val SEGMENT_MONITOR_SETTLE_MS = 2000L
+    private val SEGMENT_POLL_INTERVAL_MS = 250L
     private val AUTO_SKIP_END_MARGIN_MS = 1000L
     private val UNDO_SKIP_TIMEOUT_MS = 5000L
 
@@ -1463,7 +1467,10 @@ constructor(
                 is PlayerEvent.Play ->
                     if (_uiState.value.sleepTimerExpired) resumeFromSleepTimer() else player.play()
                 is PlayerEvent.Pause -> player.pause()
-                is PlayerEvent.Seek -> player.seekTo(event.positionMs)
+                is PlayerEvent.Seek -> {
+                    player.seekTo(event.positionMs)
+                    checkSegmentAfterPausedSeek(event.positionMs)
+                }
                 is PlayerEvent.SeekRelative -> {
                     showControls()
                     val duration = player.duration
@@ -1471,6 +1478,7 @@ constructor(
                     val newPos =
                         if (duration > 0) target.coerceIn(0, duration) else target.coerceAtLeast(0)
                     player.seekTo(newPos)
+                    checkSegmentAfterPausedSeek(newPos)
                 }
 
                 is PlayerEvent.SetVolume -> {
@@ -1619,6 +1627,7 @@ constructor(
                     _playbackProgress.update {
                         it.copy(currentPosition = finalPos.coerceAtLeast(0))
                     }
+                    if (seekable) checkSegmentAfterPausedSeek(finalPos)
                     updateUiState {
                         it.copy(
                             isSeeking = false,
@@ -3693,6 +3702,7 @@ constructor(
     private suspend fun loadSegments(itemId: UUID, mediaSourceId: String, isLocalSource: Boolean) {
         segmentCheckingJob?.cancel()
         segmentMonitorWarm = false
+        segmentMonitorColdUntilMs = 0L
         currentMediaSegments = emptyList()
         lastShownSegmentKey = null
         lastSegmentPollPositionMs = -1L
@@ -3718,14 +3728,27 @@ constructor(
 
     private fun startSegmentMonitoring() {
         segmentCheckingJob?.cancel()
+        val now = SystemClock.elapsedRealtime()
+        if (segmentMonitorColdUntilMs == 0L) {
+            segmentMonitorColdUntilMs = now + SEGMENT_MONITOR_SETTLE_MS
+        }
+        val waitMs =
+            if (segmentMonitorWarm) SEGMENT_POLL_INTERVAL_MS
+            else (segmentMonitorColdUntilMs - now).coerceAtLeast(SEGMENT_POLL_INTERVAL_MS)
         segmentCheckingJob = viewModelScope.launch {
-            delay(if (segmentMonitorWarm) 250.milliseconds else 2.seconds)
+            delay(waitMs.milliseconds)
             segmentMonitorWarm = true
             do {
                 updateCurrentSegment()
-                delay(250.milliseconds)
+                delay(SEGMENT_POLL_INTERVAL_MS.milliseconds)
             } while (player.isPlaying)
         }
+    }
+
+    private fun checkSegmentAfterPausedSeek(positionMs: Long) {
+        if (player.isPlaying || !segmentMonitorWarm || currentMediaSegments.isEmpty()) return
+        _playbackProgress.update { it.copy(currentPosition = positionMs.coerceAtLeast(0)) }
+        viewModelScope.launch { updateCurrentSegment() }
     }
 
     private fun resumeSegmentMonitoring() {
@@ -3755,11 +3778,18 @@ constructor(
 
         val segmentKey = "${segment.type}-${segment.startTicks}"
         if (lastShownSegmentKey == segmentKey) return
+        val skipMode =
+            try {
+                preferencesRepository.getSegmentSkipMode(segment.type)
+            } catch (e: CancellationException) {
+                lastSegmentPollPositionMs = previousPositionMs
+                throw e
+            }
+        if (lastShownSegmentKey == segmentKey) return
         lastShownSegmentKey = segmentKey
         skipButtonHideJob?.cancel()
         updateUiState { it.copy(currentSegment = null, showSkipButton = false) }
 
-        val skipMode = preferencesRepository.getSegmentSkipMode(segment.type)
         val durationMs = segment.endTicks - segment.startTicks
         val enteredBySeekingBack = previousPositionMs > segment.startTicks
 

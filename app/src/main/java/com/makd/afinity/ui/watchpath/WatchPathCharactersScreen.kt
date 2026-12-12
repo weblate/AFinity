@@ -163,7 +163,7 @@ fun WatchPathCharactersScreen(
                                     if (canOpen)
                                         Modifier.clickable {
                                             if (item != null) onItemClick(item)
-                                            else if (stop != null) onRequestClick(stop.node)
+                                            else onRequestClick(stop.node)
                                         }
                                     else Modifier,
                             )

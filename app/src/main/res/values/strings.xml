@@ -204,6 +204,9 @@
     <string name="watch_path_map_position">Stop %1$d of %2$d, %3$s</string>
     <string name="watch_path_character_met">%1$s, met</string>
     <string name="watch_path_character_not_met">%1$s, not met yet</string>
+    <string name="watch_path_no_new_characters">No new characters here</string>
+    <string name="watch_path_more_options">More options</string>
+    <string name="watch_path_choose_route">Choose watch order</string>
     <string name="home_row_watch_again">Watch Again</string>
     <string name="home_row_upcoming">Upcoming</string>
     <string name="home_row_latest_movies">Latest Movies</string>

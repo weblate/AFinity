@@ -105,7 +105,7 @@ constructor(
         }
 
     suspend fun castFor(itemIds: List<UUID>): Map<UUID, List<AfinityPerson>> {
-        val missing = itemIds.distinct().filterNot { it in castCache }
+        val missing = itemIds.distinct().filterNot { castCache.containsKey(it) }
         if (missing.isNotEmpty()) {
             val baseUrl = mediaRepository.getBaseUrl()
             mediaRepository
@@ -146,7 +146,11 @@ constructor(
         val baseUrl = mediaRepository.getBaseUrl()
         val items =
             mediaRepository
-                .getItemsByIdsResult(ids, FieldSets.MEDIA_ITEM_CARDS, enableUserData = true)
+                .getItemsByIdsResult(
+                    ids,
+                    FieldSets.MEDIA_ITEM_CARDS + ItemFields.OVERVIEW,
+                    enableUserData = true,
+                )
                 .getOrElse {
                     return Result.failure(it)
                 }

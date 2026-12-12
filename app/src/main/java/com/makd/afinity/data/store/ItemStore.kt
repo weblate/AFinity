@@ -7,6 +7,8 @@ import com.makd.afinity.data.models.media.UserDataPatch
 import com.makd.afinity.data.models.media.patchedWith
 import com.makd.afinity.data.models.media.patchedWithUserData
 import com.makd.afinity.data.models.media.withUserDataFrom
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -35,6 +37,8 @@ class ItemStore @Inject constructor() {
     private val lock = Any()
     private val contentStale = HashSet<UUID>()
     private val userDataStale = HashSet<UUID>()
+    private val cachedCopies: MutableSet<AfinityUserDataOwner> =
+        Collections.newSetFromMap(IdentityHashMap())
     private val retainedByOwner = HashMap<Any, Set<UUID>>()
     private val retainCounts = HashMap<UUID, Int>()
 
@@ -99,6 +103,7 @@ class ItemStore @Inject constructor() {
         synchronized(lock) {
             contentStale.removeAll(replaced)
             userDataStale.removeAll(items.mapTo(HashSet()) { it.id })
+            forgetCachedCopiesLocked(replaced)
         }
         afterGrowth()
     }
@@ -106,6 +111,7 @@ class ItemStore @Inject constructor() {
     fun putLoaded(items: Collection<AfinityUserDataOwner>) {
         if (items.isEmpty()) return
         val staleNow = contentStaleSnapshot()
+        val cachedNow = cachedCopiesAmong(items)
         val refreshed = HashSet<UUID>()
         _items.update { current ->
             refreshed.clear()
@@ -113,7 +119,7 @@ class ItemStore @Inject constructor() {
             val next = current.toMutableMap()
             items.forEach { item ->
                 val existing = next[item.id]
-                val isStale = item.id in staleNow
+                val isStale = item.id in staleNow && item !in cachedNow
                 val chosen = chooseIncoming(existing, item, isStale, preferIncoming = false)
                 if (chosen !== existing) {
                     next.remove(item.id)
@@ -129,7 +135,31 @@ class ItemStore @Inject constructor() {
             synchronized(lock) {
                 contentStale.removeAll(refreshed)
                 userDataStale.removeAll(refreshed)
+                forgetCachedCopiesLocked(refreshed)
             }
+        }
+        afterGrowth()
+    }
+
+    fun putCached(items: Collection<AfinityUserDataOwner>) {
+        if (items.isEmpty()) return
+        val added = HashSet<UUID>()
+        _items.update { current ->
+            added.clear()
+            val next = current.toMutableMap()
+            items.forEach { item ->
+                if (item.id !in next) {
+                    next[item.id] = item
+                    added += item.id
+                }
+            }
+            if (added.isEmpty()) current else next
+        }
+        synchronized(lock) {
+            contentStale.addAll(added)
+            userDataStale.addAll(added)
+            if (cachedCopies.size > MAX_CACHED_COPIES) cachedCopies.clear()
+            items.forEach { if (it.id in contentStale) cachedCopies += it }
         }
         afterGrowth()
     }
@@ -312,6 +342,7 @@ class ItemStore @Inject constructor() {
         synchronized(lock) {
             contentStale.removeAll(removed)
             userDataStale.removeAll(removed)
+            forgetCachedCopiesLocked(removed)
         }
         _contentIds.update { current ->
             if (removed.none { it in current }) current else current - removed
@@ -330,6 +361,7 @@ class ItemStore @Inject constructor() {
         synchronized(lock) {
             contentStale.clear()
             userDataStale.clear()
+            cachedCopies.clear()
         }
         _contentIds.value = emptySet()
         _items.value = emptyMap()
@@ -391,6 +423,22 @@ class ItemStore @Inject constructor() {
     private fun contentStaleSnapshot(): Set<UUID> =
         synchronized(lock) { if (contentStale.isEmpty()) emptySet() else HashSet(contentStale) }
 
+    private fun cachedCopiesAmong(
+        items: Collection<AfinityUserDataOwner>,
+    ): Set<AfinityUserDataOwner> =
+        synchronized(lock) {
+            if (cachedCopies.isEmpty()) return@synchronized emptySet()
+            val found: MutableSet<AfinityUserDataOwner> =
+                Collections.newSetFromMap(IdentityHashMap())
+            items.forEach { if (it in cachedCopies) found += it }
+            found
+        }
+
+    private fun forgetCachedCopiesLocked(ids: Set<UUID>) {
+        if (ids.isEmpty() || cachedCopies.isEmpty()) return
+        cachedCopies.removeAll { it.id in ids }
+    }
+
     private fun userDataStaleSnapshot(): Set<UUID> =
         synchronized(lock) { if (userDataStale.isEmpty()) emptySet() else HashSet(userDataStale) }
 
@@ -422,9 +470,10 @@ class ItemStore @Inject constructor() {
         val incomingRichness = incoming.richness()
         val existingRichness = existing.richness()
         return when {
+            isStale -> incoming
             incomingRichness < existingRichness ->
-                if (isStale || preferIncoming) existing.withUserDataFrom(incoming) else existing
-            isStale || preferIncoming -> incoming
+                if (preferIncoming) existing.withUserDataFrom(incoming) else existing
+            preferIncoming -> incoming
             incomingRichness > existingRichness -> incoming.withUserDataFrom(existing)
             else -> existing
         }
@@ -433,6 +482,7 @@ class ItemStore @Inject constructor() {
     private companion object {
         const val SIZE_LOG_INTERVAL = 100
         const val MAX_SIZE = 2_000
+        const val MAX_CACHED_COPIES = 4_000
         const val TRIM_TARGET = 1_500
     }
 }

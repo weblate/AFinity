@@ -9,6 +9,7 @@ import com.makd.afinity.data.models.media.AfinityMovie
 import com.makd.afinity.data.models.media.AfinityShow
 import com.makd.afinity.data.models.media.withBaseUrl
 import com.makd.afinity.data.repository.DeletedItemsRepository
+import com.makd.afinity.data.store.ItemStore
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -26,6 +27,7 @@ class HomeCacheRepository
 constructor(
     private val dao: HomeCacheDao,
     private val deletedItemsRepository: DeletedItemsRepository,
+    private val itemStore: ItemStore,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val converters = AfinityTypeConverters()
@@ -65,7 +67,9 @@ constructor(
         try {
             val wrapper = json.decodeFromString<StringList>(entity.json)
             val items = wrapper.items.mapNotNull { converters.toAfinityItem(it)?.rebase(baseUrl) }
-            deletedItemsRepository.retainAlive(items) { it.id.toString() }
+            deletedItemsRepository
+                .retainAlive(items) { it.id.toString() }
+                .also(itemStore::putCached)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -95,7 +99,9 @@ constructor(
                 wrapper.items.mapNotNull {
                     converters.toAfinityMovie(it)?.rebase(baseUrl) as? AfinityMovie
                 }
-            deletedItemsRepository.retainAlive(movies) { it.id.toString() }
+            deletedItemsRepository
+                .retainAlive(movies) { it.id.toString() }
+                .also(itemStore::putCached)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -126,7 +132,9 @@ constructor(
                 wrapper.items.mapNotNull {
                     converters.toAfinityShow(it)?.rebase(baseUrl) as? AfinityShow
                 }
-            deletedItemsRepository.retainAlive(shows) { it.id.toString() }
+            deletedItemsRepository
+                .retainAlive(shows) { it.id.toString() }
+                .also(itemStore::putCached)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

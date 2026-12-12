@@ -67,12 +67,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import timber.log.Timber
 
-@OptIn(FlowPreview::class) internal const val SEARCH_RESULT_LIMIT = 50
+internal const val SEARCH_RESULT_LIMIT = 50
 
 internal const val EPISODE_SEARCH_LIMIT = 20
 
 internal const val COMBINED_MUSIC_LIMIT = 5
 
+@OptIn(FlowPreview::class)
 @HiltViewModel
 class SearchViewModel
 @Inject
